@@ -21,6 +21,7 @@ class Report {
     required this.results,
   });
 
+  /// Puertos con riesgo potencial alto o crítico (según el número de puerto).
   int get weakCount =>
       results.where((r) => r.risk.index >= Risk.alto.index).length;
 
@@ -45,18 +46,23 @@ class Report {
   /// Texto listo para enviar por correo o WhatsApp a la empresa.
   String toText() {
     final b = StringBuffer();
-    b.writeln('REPORTE DE SEGURIDAD - NMAPZ');
+    b.writeln('REPORTE DE EXPOSICIÓN DE PUERTOS - NMAPZ');
     b.writeln('Objetivo: $target');
     b.writeln('Fecha: ${date.toLocal().toString().substring(0, 16)}');
     b.writeln('Comando: $command');
     b.writeln('Puertos abiertos: ${results.length}');
-    b.writeln('Servicios débiles (alto o crítico): $weakCount');
+    b.writeln('Servicios de riesgo potencial (alto o crítico): $weakCount');
+    b.writeln('');
+    b.writeln('AVISO: el riesgo se estima por el número de puerto y el');
+    b.writeln('servicio que suele usarlo. Un puerto abierto NO confirma');
+    b.writeln('una vulnerabilidad: debe verificarse manualmente.');
     b.writeln('');
     for (final r in results) {
-      b.writeln('Puerto ${r.port} - ${r.service} [${riskLabel(r.risk)}]');
+      b.writeln(
+          'Puerto ${r.port} - ${r.service} [riesgo potencial: ${riskLabel(r.risk)}]');
       if (r.banner.isNotEmpty) b.writeln('  Versión/banner: ${r.banner}');
-      if (r.why.isNotEmpty) b.writeln('  Problema: ${r.why}');
-      if (r.fix.isNotEmpty) b.writeln('  Solución: ${r.fix}');
+      if (r.why.isNotEmpty) b.writeln('  Posible problema: ${r.why}');
+      if (r.fix.isNotEmpty) b.writeln('  Recomendación: ${r.fix}');
       b.writeln('');
     }
     b.writeln('Reporte generado con Nmapz. Escaneo realizado con autorización.');
