@@ -29,14 +29,14 @@ class Profile {
 }
 
 const profiles = [
-  Profile('Pasivo', CupertinoIcons.eye, '-T1 -p 80,443',
-      'Mínimo ruido: solo web, muy lento y pocas conexiones.'),
+  Profile('Discreto', CupertinoIcons.eye, '-T1 -p 80,443',
+      'Escanea solo los puertos web indicados, con ritmo muy lento. Sigue siendo un escaneo activo.'),
   Profile('Cauteloso', CupertinoIcons.moon, '-T2 -F',
-      'Los 100 puertos más comunes, lento para pasar desapercibido.'),
+      'Escanea los 100 puertos más comunes con un ritmo lento.'),
   Profile('Normal', CupertinoIcons.search, '-sV',
       'Puertos 1-1024 + conocidos, con versión del servicio.'),
   Profile('Agresivo', CupertinoIcons.flame, '-A',
-      'Puertos 1-10000, versión y velocidad alta.'),
+      'En Nmapz amplía el escaneo a puertos 1-10000 e intenta leer banners; no equivale a todas las funciones de Nmap -A.'),
   Profile('Completo', CupertinoIcons.globe, '-p- -T4',
       'Los 65535 puertos. Tarda bastante.'),
   Profile('Solo débiles', CupertinoIcons.exclamationmark_triangle, '--weak',
@@ -64,14 +64,14 @@ const commandList = [
   CommandInfo('nmap -p- 192.168.1.1', 'Escanea los 65535 puertos.'),
   CommandInfo('nmap --top-ports 20 192.168.1.1',
       'Escanea los N puertos más populares.'),
-  CommandInfo('nmap -T0 192.168.1.1', 'Paranoico: el más lento y sigiloso.'),
-  CommandInfo('nmap -T1 192.168.1.1', 'Sigiloso: muy lento.'),
+  CommandInfo('nmap -T0 192.168.1.1', 'Ritmo extremadamente lento; no garantiza invisibilidad.'),
+  CommandInfo('nmap -T1 192.168.1.1', 'Ritmo muy lento; sigue siendo un escaneo activo.'),
   CommandInfo('nmap -T2 192.168.1.1', 'Cortés: lento, poca carga.'),
   CommandInfo('nmap -T3 192.168.1.1', 'Normal: velocidad por defecto.'),
   CommandInfo('nmap -T4 192.168.1.1', 'Rápido: para redes estables.'),
   CommandInfo('nmap -T5 192.168.1.1', 'Insano: el más rápido, puede fallar.'),
   CommandInfo('nmap -sV -T2 -p 22 192.168.1.1',
-      'Cauteloso: versión de SSH, lento y discreto.'),
+      'Intenta leer el banner del servicio en SSH con un ritmo lento.'),
 ];
 
 class ScanScreen extends StatefulWidget {
@@ -97,6 +97,7 @@ class _ScanScreenState extends State<ScanScreen> {
   String _lastCommand = '';
   String _lastTarget = '';
   bool _saved = false;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -178,16 +179,31 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 
   Future<void> _save() async {
+    // Evita escrituras duplicadas por toques repetidos o durante un escaneo.
+    if (_saving || _saved || _scanning || _results.isEmpty) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+
     final report = Report(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
       target: _lastTarget,
       command: _lastCommand,
       date: DateTime.now(),
-      results: _results,
+      results: List<ScanResult>.unmodifiable(_results),
     );
-    await _store.add(report);
-    if (!mounted) return;
-    setState(() => _saved = true);
+
+    try {
+      await _store.add(report);
+      if (!mounted) return;
+      setState(() => _saved = true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'No se pudo guardar el reporte: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _showDetail(ScanResult r) {
@@ -339,9 +355,11 @@ class _ScanScreenState extends State<ScanScreen> {
               const SizedBox(height: 12),
               CupertinoButton(
                 color: CupertinoColors.systemGreen,
-                onPressed: _saved ? null : _save,
+                onPressed: (_saved || _saving) ? null : _save,
                 child: Text(
-                  _saved ? 'Reporte guardado ✓' : 'Guardar reporte',
+                  _saved
+                      ? 'Reporte guardado ✓'
+                      : (_saving ? 'Guardando…' : 'Guardar reporte'),
                   style: const TextStyle(color: CupertinoColors.white),
                 ),
               ),
