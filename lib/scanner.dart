@@ -72,6 +72,8 @@ List<int> defaultPorts() =>
 List<int> aggressivePorts() =>
     _merge(_range(1, 10000), [...topPorts, ...knownPorts.keys]);
 
+/// Convierte "80,443,1-100" en una lista de puertos.
+/// Los rangos se limitan a 1-65535 ANTES de recorrerlos.
 List<int> parsePortSpec(String spec) {
   final out = <int>{};
   for (final part in spec.split(',')) {
@@ -79,11 +81,15 @@ List<int> parsePortSpec(String spec) {
     if (p.isEmpty) continue;
     if (p.contains('-')) {
       final r = p.split('-');
+      if (r.length != 2) throw 'Rango inválido: $p';
       final a = int.tryParse(r[0]);
-      final b = r.length > 1 ? int.tryParse(r[1]) : null;
+      final b = int.tryParse(r[1]);
       if (a == null || b == null) throw 'Rango inválido: $p';
-      for (var i = a; i <= b; i++) {
-        if (i >= 1 && i <= 65535) out.add(i);
+      if (a > b) throw 'Rango inválido: $p';
+      final from = a < 1 ? 1 : a;
+      final to = b > 65535 ? 65535 : b;
+      for (var i = from; i <= to; i++) {
+        out.add(i);
       }
     } else {
       final n = int.tryParse(p);
@@ -95,6 +101,16 @@ List<int> parsePortSpec(String spec) {
   return out.toList()..sort();
 }
 
+/// Interpreta comandos estilo nmap. Soporta:
+///   -sV            detectar versión (lee el banner del servicio)
+///   -A             agresivo de Nmapz: -sV + puertos 1-10000 + velocidad alta
+///                  (NO incluye detección de SO ni scripts NSE)
+///   --weak         solo puertos de riesgo conocidos (exclusivo de Nmapz)
+///   -F             rápido (100 puertos)
+///   -p 22,80 / -p- puertos específicos / todos
+///   --top-ports N
+///   -T0 ... -T5    velocidad
+///   -sT -Pn --open se aceptan (la app ya usa conexión TCP sin ping previo)
 ScanOptions parseCommand(String command) {
   final tokens = command
       .trim()
@@ -136,8 +152,8 @@ ScanOptions parseCommand(String command) {
       ports = topPorts.take(n).toList()..sort();
     } else if (RegExp(r'^-T[0-5]$').hasMatch(t)) {
       timing = int.parse(t[2]);
-    } else if (['-sT', '-Pn', '-n', '-v', '-vv', '--open'].contains(t)) {
-      // aceptados, sin efecto
+    } else if (['-sT', '-Pn', '--open'].contains(t)) {
+      // aceptados: coinciden con lo que la app ya hace
     } else if (t.startsWith('-')) {
       throw 'Opción no soportada: $t';
     } else {
@@ -171,6 +187,7 @@ class Scanner {
   final Set<ConnectionTask<Socket>> _tasks = {};
   final Set<Socket> _sockets = {};
 
+  /// Cancela YA: corta todas las conexiones en curso.
   void cancel() {
     _cancelled = true;
     for (final t in _tasks.toList()) {
