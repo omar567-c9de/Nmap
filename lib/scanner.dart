@@ -6,7 +6,7 @@ import 'weak_ports.dart';
 
 class ScanResult {
   final int port;
-  final String state; // open / closed / filtered
+  final String state;
   final String service;
   final String banner;
   final Risk risk;
@@ -48,7 +48,7 @@ class ScanResult {
 class ScanOptions {
   final String target;
   final List<int> ports;
-  final bool versionDetect; // -sV
+  final bool versionDetect;
   final Duration timeout;
   final int concurrency;
 
@@ -61,6 +61,19 @@ class ScanOptions {
   });
 }
 
+List<int> _range(int a, int b) => List.generate(b - a + 1, (i) => a + i);
+
+List<int> _merge(Iterable<int> a, Iterable<int> b) =>
+    ({...a, ...b}.toList()..sort());
+
+/// Escaneo normal: puertos 1-1024 + los conocidos.
+List<int> defaultPorts() =>
+    _merge(_range(1, 1024), [...topPorts, ...knownPorts.keys]);
+
+/// Escaneo agresivo: puertos 1-10000 + los conocidos.
+List<int> aggressivePorts() =>
+    _merge(_range(1, 10000), [...topPorts, ...knownPorts.keys]);
+
 /// Convierte "80,443,1-100" en una lista de puertos.
 List<int> parsePortSpec(String spec) {
   final out = <int>{};
@@ -69,137 +82,202 @@ List<int> parsePortSpec(String spec) {
     if (p.isEmpty) continue;
     if (p.contains('-')) {
       final r = p.split('-');
-      final a = int.parse(r[0]);
-      final b = int.parse(r[1]);
+      final a = int.tryParse(r[0]);
+      final b = r.length > 1 ? int.tryParse(r[1]) : null;
+      if (a == null || b == null) throw 'Rango inválido: $p';
       for (var i = a; i <= b; i++) {
         if (i >= 1 && i <= 65535) out.add(i);
       }
     } else {
-      final n = int.parse(p);
+      final n = int.tryParse(p);
+      if (n == null) throw 'Puerto inválido: $p';
       if (n >= 1 && n <= 65535) out.add(n);
     }
   }
+  if (out.isEmpty) throw 'No hay puertos válidos';
   return out.toList()..sort();
 }
 
-/// Interpreta un comando estilo nmap, por ejemplo:
-///   nmap -sV -p 22,80,443 192.168.1.1
-///   nmap -F 192.168.1.1
-///   nmap --top-ports 20 -T4 192.168.1.1
+/// Interpreta comandos estilo nmap. Soporta:
+///   -sV            detectar versión (banner)
+///   -A             agresivo: -sV + 10000 puertos + timing rápido
+///   --weak         solo puertos débiles conocidos (exclusivo de Nmapz)
+///   -F             rápido
+///   -p 22,80 / -p- puertos / todos los puertos
+///   --top-ports N
+///   -T0 ... -T5    velocidad
+///   -Pn -n -v --open -sT (se aceptan)
 ScanOptions parseCommand(String command) {
-  final tokens = command.trim().split(RegExp(r'\s+'));
+  final tokens = command
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty)
+      .toList();
   if (tokens.isNotEmpty && tokens.first == 'nmap') tokens.removeAt(0);
 
   String? target;
   List<int>? ports;
   var sv = false;
-  var timeout = const Duration(milliseconds: 1500);
-  var conc = 100;
+  var aggressive = false;
+  int? timing;
 
   for (var i = 0; i < tokens.length; i++) {
     final t = tokens[i];
-    switch (t) {
-      case '-sV':
-        sv = true;
-        break;
-      case '-sT':
-        break;
-      case '-F':
-        ports = fastPorts();
-        break;
-      case '-p':
-        i++;
-        if (i >= tokens.length) throw 'Falta el valor de -p';
-        ports = t == '-p' && tokens[i] == '-'
-            ? List.generate(65535, (n) => n + 1)
-            : parsePortSpec(tokens[i]);
-        break;
-      case '--top-ports':
-        i++;
-        if (i >= tokens.length) throw 'Falta el valor de --top-ports';
-        ports = topPorts.take(int.parse(tokens[i])).toList();
-        break;
-      case '-T2':
-        timeout = const Duration(milliseconds: 3000);
-        conc = 30;
-        break;
-      case '-T3':
-        timeout = const Duration(milliseconds: 1500);
-        conc = 100;
-        break;
-      case '-T4':
-        timeout = const Duration(milliseconds: 800);
-        conc = 200;
-        break;
-      case '-T5':
-        timeout = const Duration(milliseconds: 400);
-        conc = 400;
-        break;
-      default:
-        if (t.startsWith('-')) {
-          throw 'Opción no soportada: $t';
-        }
-        target = t;
+    if (t == '-sV') {
+      sv = true;
+    } else if (t == '-A') {
+      aggressive = true;
+    } else if (t == '--weak') {
+      ports = knownPorts.keys.toList()..sort();
+      sv = true;
+    } else if (t == '-F') {
+      ports = fastPorts();
+    } else if (t == '-p-') {
+      ports = _range(1, 65535);
+    } else if (t == '-p') {
+      i++;
+      if (i >= tokens.length) throw 'Falta el valor de -p';
+      ports = tokens[i] == '-' ? _range(1, 65535) : parsePortSpec(tokens[i]);
+    } else if (t.startsWith('-p') && t.length > 2) {
+      ports = parsePortSpec(t.substring(2));
+    } else if (t == '--top-ports') {
+      i++;
+      if (i >= tokens.length) throw 'Falta el valor de --top-ports';
+      final n = int.tryParse(tokens[i]);
+      if (n == null || n < 1) throw 'Valor inválido en --top-ports';
+      ports = _merge(
+          [], [...topPorts, ...knownPorts.keys].take(n)).toList();
+    } else if (RegExp(r'^-T[0-5]$').hasMatch(t)) {
+      timing = int.parse(t[2]);
+    } else if (['-sT', '-Pn', '-n', '-v', '-vv', '--open'].contains(t)) {
+      // aceptados, sin efecto
+    } else if (t.startsWith('-')) {
+      throw 'Opción no soportada: $t';
+    } else {
+      target = t;
     }
   }
 
   if (target == null) throw 'Falta el objetivo (IP o dominio)';
+
+  if (aggressive) {
+    sv = true;
+    ports ??= aggressivePorts();
+  }
+  ports ??= defaultPorts();
+  timing ??= aggressive ? 4 : 3;
+
+  const timeouts = [8000, 5000, 3000, 1500, 800, 400];
+  const conc = [5, 10, 30, 100, 150, 250];
+
   return ScanOptions(
     target: target,
-    ports: ports ?? topPorts.take(1000).toList(),
+    ports: ports,
     versionDetect: sv,
-    timeout: timeout,
-    concurrency: conc,
+    timeout: Duration(milliseconds: timeouts[timing]),
+    concurrency: conc[timing],
   );
 }
 
 class Scanner {
   bool _cancelled = false;
-  void cancel() => _cancelled = true;
+  final Set<ConnectionTask<Socket>> _tasks = {};
+  final Set<Socket> _sockets = {};
+
+  /// Cancela YA: corta todas las conexiones en curso.
+  void cancel() {
+    _cancelled = true;
+    for (final t in _tasks.toList()) {
+      try {
+        t.cancel();
+      } catch (_) {}
+    }
+    for (final s in _sockets.toList()) {
+      try {
+        s.destroy();
+      } catch (_) {}
+    }
+  }
 
   Future<List<ScanResult>> scan(
     ScanOptions o, {
     void Function(int done, int total)? onProgress,
   }) async {
     _cancelled = false;
-    final results = <ScanResult>[];
-    var done = 0;
-    final total = o.ports.length;
-    var index = 0;
 
-    Future<void> worker() async {
-      while (!_cancelled) {
-        if (index >= o.ports.length) return;
-        final port = o.ports[index++];
-        final r = await _probe(o, port);
-        if (r != null) results.add(r);
-        done++;
-        onProgress?.call(done, total);
+    final List<InternetAddress> addrs;
+    try {
+      addrs = await InternetAddress.lookup(o.target);
+    } catch (_) {
+      throw 'No se pudo resolver "${o.target}". Revisa la IP o el dominio.';
+    }
+    if (addrs.isEmpty) throw 'No se pudo resolver "${o.target}".';
+    final addr = addrs.first;
+
+    final results = <ScanResult>[];
+    final total = o.ports.length;
+    var done = 0;
+    var index = 0;
+    final sw = Stopwatch()..start();
+    var lastTick = 0;
+
+    void tick() {
+      done++;
+      if (onProgress == null) return;
+      // Máximo ~7 actualizaciones por segundo: evita que la app se trabe.
+      if (sw.elapsedMilliseconds - lastTick >= 150 || done == total) {
+        lastTick = sw.elapsedMilliseconds;
+        onProgress(done, total);
       }
     }
 
-    await Future.wait(List.generate(o.concurrency, (_) => worker()));
+    Future<void> worker() async {
+      while (!_cancelled && index < o.ports.length) {
+        final port = o.ports[index++];
+        final r = await _probe(o, addr, port);
+        if (r != null) results.add(r);
+        tick();
+      }
+    }
+
+    final workers = o.concurrency < total ? o.concurrency : total;
+    await Future.wait(List.generate(workers, (_) => worker()));
     results.sort((a, b) => a.port.compareTo(b.port));
     return results;
   }
 
-  Future<ScanResult?> _probe(ScanOptions o, int port) async {
+  Future<ScanResult?> _probe(ScanOptions o, InternetAddress addr, int port) async {
+    if (_cancelled) return null;
+
+    ConnectionTask<Socket>? task;
     Socket? s;
     try {
-      s = await Socket.connect(o.target, port, timeout: o.timeout);
-    } on SocketException {
-      return null; // cerrado o filtrado: no lo mostramos
-    } on TimeoutException {
-      return null;
+      task = await Socket.startConnect(addr, port);
+      _tasks.add(task);
+      final t = task;
+      s = await task.socket.timeout(o.timeout, onTimeout: () {
+        t.cancel();
+        throw TimeoutException('timeout');
+      });
     } catch (_) {
+      return null; // cerrado, filtrado o cancelado
+    } finally {
+      if (task != null) _tasks.remove(task);
+    }
+
+    if (_cancelled) {
+      s.destroy();
       return null;
     }
 
+    _sockets.add(s);
     var banner = '';
-    if (o.versionDetect) {
-      banner = await _grabBanner(s, port);
+    try {
+      if (o.versionDetect) banner = await _grabBanner(s, port);
+    } finally {
+      _sockets.remove(s);
+      s.destroy();
     }
-    s.destroy();
 
     final info = lookupPort(port);
     return ScanResult(
@@ -228,9 +306,9 @@ class Scanner {
         onDone: () {
           if (!completer.isCompleted) completer.complete(buf.toString());
         },
+        cancelOnError: true,
       );
 
-      // Servicios web no hablan primero: les mandamos una petición.
       if ([80, 8080, 8000, 8008, 8081, 8888].contains(port)) {
         s.write('HEAD / HTTP/1.0\r\n\r\n');
       }
