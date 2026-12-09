@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 
 import '../report_store.dart';
 import '../scanner.dart';
@@ -19,6 +20,60 @@ Color riskColor(Risk r) {
   }
 }
 
+class Profile {
+  final String name;
+  final IconData icon;
+  final String flags;
+  final String desc;
+  const Profile(this.name, this.icon, this.flags, this.desc);
+}
+
+const profiles = [
+  Profile('Pasivo', CupertinoIcons.eye, '-T1 -p 80,443',
+      'Mínimo ruido: solo web, muy lento y pocas conexiones.'),
+  Profile('Cauteloso', CupertinoIcons.moon, '-T2 -F',
+      'Los 100 puertos más comunes, lento para pasar desapercibido.'),
+  Profile('Normal', CupertinoIcons.search, '-sV',
+      'Puertos 1-1024 + conocidos, con versión del servicio.'),
+  Profile('Agresivo', CupertinoIcons.flame, '-A',
+      'Puertos 1-10000, versión y velocidad alta.'),
+  Profile('Completo', CupertinoIcons.globe, '-p- -T4',
+      'Los 65535 puertos. Tarda bastante.'),
+  Profile('Solo débiles', CupertinoIcons.exclamationmark_triangle, '--weak',
+      'Solo puertos riesgosos conocidos (SSH, Telnet, SMB, RDP...).'),
+];
+
+class CommandInfo {
+  final String cmd;
+  final String desc;
+  const CommandInfo(this.cmd, this.desc);
+}
+
+const commandList = [
+  CommandInfo('nmap 192.168.1.1', 'Escaneo normal: puertos 1-1024 y conocidos.'),
+  CommandInfo('nmap -F 192.168.1.1', 'Rápido: los 100 puertos más comunes.'),
+  CommandInfo('nmap -sV 192.168.1.1',
+      'Detecta la versión del servicio leyendo su banner.'),
+  CommandInfo('nmap -A 192.168.1.1',
+      'Agresivo: puertos 1-10000, versión y velocidad alta.'),
+  CommandInfo('nmap --weak 192.168.1.1',
+      'Solo puertos débiles conocidos (exclusivo de Nmapz).'),
+  CommandInfo('nmap -p 22 192.168.1.1', 'Escanea solo el puerto 22 (SSH).'),
+  CommandInfo('nmap -p 22,80,443 192.168.1.1', 'Escanea puertos específicos.'),
+  CommandInfo('nmap -p 1-1000 192.168.1.1', 'Escanea un rango de puertos.'),
+  CommandInfo('nmap -p- 192.168.1.1', 'Escanea los 65535 puertos.'),
+  CommandInfo('nmap --top-ports 20 192.168.1.1',
+      'Escanea los N puertos más populares.'),
+  CommandInfo('nmap -T0 192.168.1.1', 'Paranoico: el más lento y sigiloso.'),
+  CommandInfo('nmap -T1 192.168.1.1', 'Sigiloso: muy lento.'),
+  CommandInfo('nmap -T2 192.168.1.1', 'Cortés: lento, poca carga.'),
+  CommandInfo('nmap -T3 192.168.1.1', 'Normal: velocidad por defecto.'),
+  CommandInfo('nmap -T4 192.168.1.1', 'Rápido: para redes estables.'),
+  CommandInfo('nmap -T5 192.168.1.1', 'Insano: el más rápido, puede fallar.'),
+  CommandInfo('nmap -sV -T2 -p 22 192.168.1.1',
+      'Cauteloso: versión de SSH, lento y discreto.'),
+];
+
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
 
@@ -27,34 +82,70 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
-  final _controller = TextEditingController(text: 'nmap -sV -F ');
+  final _target = TextEditingController();
+  final _cmd = TextEditingController(text: 'nmap -sV ');
   final _scanner = Scanner();
   final _store = ReportStore();
 
+  int? _selected = 2;
   bool _scanning = false;
   int _done = 0;
   int _total = 0;
   String? _error;
+  String? _info;
   List<ScanResult> _results = [];
   String _lastCommand = '';
   String _lastTarget = '';
   bool _saved = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _target.addListener(_rebuildCommand);
+  }
+
+  void _rebuildCommand() {
+    final i = _selected;
+    if (i == null) return;
+    _cmd.text = 'nmap ${profiles[i].flags} ${_target.text.trim()}';
+  }
+
+  void _pickProfile(int i) {
+    setState(() => _selected = i);
+    _rebuildCommand();
+  }
+
+  Future<void> _openCommands() async {
+    final picked = await Navigator.of(context).push<String>(
+      CupertinoPageRoute(builder: (_) => const CommandsScreen()),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selected = null;
+        _cmd.text = picked;
+      });
+    }
+  }
+
   Future<void> _start() async {
     FocusScope.of(context).unfocus();
-    final cmd = _controller.text.trim();
+    final cmd = _cmd.text.trim();
 
     ScanOptions opts;
     try {
       opts = parseCommand(cmd);
     } catch (e) {
-      setState(() => _error = e.toString());
+      setState(() {
+        _error = e.toString();
+        _info = null;
+      });
       return;
     }
 
     setState(() {
       _scanning = true;
       _error = null;
+      _info = null;
       _results = [];
       _done = 0;
       _total = opts.ports.length;
@@ -63,15 +154,23 @@ class _ScanScreenState extends State<ScanScreen> {
       _lastTarget = opts.target;
     });
 
-    final res = await _scanner.scan(opts, onProgress: (d, t) {
-      if (mounted) setState(() => _done = d);
-    });
-
-    if (!mounted) return;
-    setState(() {
-      _results = res;
-      _scanning = false;
-    });
+    try {
+      final res = await _scanner.scan(opts, onProgress: (d, t) {
+        if (mounted) setState(() => _done = d);
+      });
+      if (!mounted) return;
+      setState(() {
+        _results = res;
+        _scanning = false;
+        if (_done < _total) _info = 'Escaneo detenido. Resultados parciales.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _scanning = false;
+        _error = e.toString();
+      });
+    }
   }
 
   void _stop() {
@@ -94,7 +193,7 @@ class _ScanScreenState extends State<ScanScreen> {
   void _showDetail(ScanResult r) {
     showCupertinoModalPopup(
       context: context,
-      builder: (_) => CupertinoActionSheet(
+      builder: (ctx) => CupertinoActionSheet(
         title: Text('Puerto ${r.port} - ${r.service}'),
         message: Text(
           '${riskLabel(r.risk)}\n\n'
@@ -103,7 +202,7 @@ class _ScanScreenState extends State<ScanScreen> {
           '${r.fix.isNotEmpty ? "Solución: ${r.fix}" : ""}',
         ),
         cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(ctx),
           child: const Text('Cerrar'),
         ),
       ),
@@ -112,15 +211,22 @@ class _ScanScreenState extends State<ScanScreen> {
 
   @override
   void dispose() {
-    _controller.dispose();
+    _scanner.cancel();
+    _target.dispose();
+    _cmd.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Nmapz'),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('Nmapz'),
+        trailing: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: _openCommands,
+          child: const Icon(CupertinoIcons.book),
+        ),
       ),
       child: SafeArea(
         child: ListView(
@@ -128,19 +234,52 @@ class _ScanScreenState extends State<ScanScreen> {
           children: [
             const Text(
               'Escanea solo equipos tuyos o con autorización por escrito.',
-              style: TextStyle(
-                fontSize: 12,
-                color: CupertinoColors.systemGrey,
-              ),
+              style:
+                  TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
             ),
             const SizedBox(height: 10),
             CupertinoTextField(
-              controller: _controller,
+              controller: _target,
+              placeholder: 'Objetivo: IP o dominio',
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
+              padding: const EdgeInsets.all(14),
+              prefix: const Padding(
+                padding: EdgeInsets.only(left: 12),
+                child: Icon(CupertinoIcons.scope,
+                    size: 18, color: CupertinoColors.systemGrey),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text('Tipo de análisis',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (var i = 0; i < profiles.length; i++) _chip(i),
+              ],
+            ),
+            if (_selected != null) ...[
+              const SizedBox(height: 8),
+              Text(profiles[_selected!].desc,
+                  style: const TextStyle(
+                      fontSize: 12, color: CupertinoColors.systemGrey)),
+            ],
+            const SizedBox(height: 14),
+            const Text('Comando',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            CupertinoTextField(
+              controller: _cmd,
               placeholder: 'nmap -sV -p 22,80 192.168.1.1',
               autocorrect: false,
               enableSuggestions: false,
               padding: const EdgeInsets.all(14),
               style: const TextStyle(fontFamily: 'monospace', fontSize: 14),
+              onChanged: (_) => setState(() => _selected = null),
             ),
             const SizedBox(height: 12),
             if (!_scanning)
@@ -152,7 +291,8 @@ class _ScanScreenState extends State<ScanScreen> {
               CupertinoButton(
                 color: CupertinoColors.systemRed,
                 onPressed: _stop,
-                child: const Text('Detener'),
+                child: const Text('Detener',
+                    style: TextStyle(color: CupertinoColors.white)),
               ),
             if (_scanning) ...[
               const SizedBox(height: 12),
@@ -166,7 +306,8 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 alignment: Alignment.centerLeft,
                 child: FractionallySizedBox(
-                  widthFactor: _total == 0 ? 0 : _done / _total,
+                  widthFactor:
+                      _total == 0 ? 0 : (_done / _total).clamp(0.0, 1.0),
                   child: Container(
                     decoration: BoxDecoration(
                       color: CupertinoColors.systemGreen,
@@ -181,6 +322,11 @@ class _ScanScreenState extends State<ScanScreen> {
               Text(_error!,
                   style: const TextStyle(color: CupertinoColors.systemRed)),
             ],
+            if (_info != null) ...[
+              const SizedBox(height: 12),
+              Text(_info!,
+                  style: const TextStyle(color: CupertinoColors.systemOrange)),
+            ],
             if (!_scanning && _results.isNotEmpty) ...[
               const SizedBox(height: 20),
               Text(
@@ -194,14 +340,52 @@ class _ScanScreenState extends State<ScanScreen> {
               CupertinoButton(
                 color: CupertinoColors.systemGreen,
                 onPressed: _saved ? null : _save,
-                child: Text(_saved ? 'Reporte guardado ✓' : 'Guardar reporte'),
+                child: Text(
+                  _saved ? 'Reporte guardado ✓' : 'Guardar reporte',
+                  style: const TextStyle(color: CupertinoColors.white),
+                ),
               ),
             ],
-            if (!_scanning && _results.isEmpty && _total > 0 && _error == null)
+            if (!_scanning &&
+                _results.isEmpty &&
+                _total > 0 &&
+                _error == null &&
+                _info == null)
               const Padding(
                 padding: EdgeInsets.only(top: 20),
                 child: Text('No se encontraron puertos abiertos.'),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(int i) {
+    final p = profiles[i];
+    final on = _selected == i;
+    return GestureDetector(
+      onTap: _scanning ? null : () => _pickProfile(i),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: on
+              ? CupertinoColors.systemGreen
+              : CupertinoColors.systemGrey6.darkColor,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(p.icon,
+                size: 16,
+                color: on ? CupertinoColors.white : CupertinoColors.systemGrey),
+            const SizedBox(width: 6),
+            Text(p.name,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: on ? CupertinoColors.white : null)),
           ],
         ),
       ),
@@ -250,6 +434,88 @@ class _ScanScreenState extends State<ScanScreen> {
                     color: riskColor(r.risk),
                     fontWeight: FontWeight.bold,
                     fontSize: 12)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class CommandsScreen extends StatefulWidget {
+  const CommandsScreen({super.key});
+
+  @override
+  State<CommandsScreen> createState() => _CommandsScreenState();
+}
+
+class _CommandsScreenState extends State<CommandsScreen> {
+  String? _copied;
+
+  Future<void> _copy(String cmd) async {
+    await Clipboard.setData(ClipboardData(text: cmd));
+    if (!mounted) return;
+    setState(() => _copied = cmd);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(
+        middle: Text('Comandos'),
+      ),
+      child: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'Cambia 192.168.1.1 por tu objetivo. Toca Copiar o Usar.',
+              style:
+                  TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
+            ),
+            const SizedBox(height: 12),
+            for (final c in commandList)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: CupertinoColors.systemGrey6.darkColor,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(c.cmd,
+                        style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 13,
+                            color: CupertinoColors.systemGreen)),
+                    const SizedBox(height: 4),
+                    Text(c.desc, style: const TextStyle(fontSize: 13)),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          minSize: 28,
+                          onPressed: () => _copy(c.cmd),
+                          child: Text(
+                            _copied == c.cmd ? 'Copiado ✓' : 'Copiar',
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                        const SizedBox(width: 20),
+                        CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          minSize: 28,
+                          onPressed: () => Navigator.pop(context, c.cmd),
+                          child: const Text('Usar',
+                              style: TextStyle(fontSize: 14)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
