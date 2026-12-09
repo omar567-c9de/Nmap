@@ -1,34 +1,49 @@
 name: Build APK
+
 on:
   push:
   workflow_dispatch:
 
+# El flujo solo necesita lectura por defecto. La escritura se limita
+# al job que publica el Release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Descargar código
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Configurar Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: subosito/flutter-action@v2
+      - name: Configurar Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
 
       - name: Generar proyecto Android
         run: flutter create --platforms=android --project-name nmapz --org com.nmapz .
 
-      - name: Permiso de Internet en release
+      - name: Añadir permiso de Internet
         run: |
-          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          text = manifest.read_text()
+          permission = '<uses-permission android:name="android.permission.INTERNET" />'
+          if permission not in text:
+              text = text.replace('<application', f'{permission}\n    <application', 1)
+          manifest.write_text(text)
+          PY
 
-      - run: flutter pub get
+      - name: Instalar dependencias
+        run: flutter pub get
 
       - name: Compilar APK
         run: |
@@ -39,17 +54,33 @@ jobs:
           done
           exit 1
 
-      - name: Renombrar APK
+      - name: Preparar APK
         run: cp build/app/outputs/flutter-apk/app-release.apk Nmapz.apk
 
-      - uses: actions/upload-artifact@v4
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
         with:
           name: Nmapz-apk
           path: Nmapz.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar APK compilado
+        uses: actions/download-artifact@v4
+        with:
+          name: Nmapz-apk
+          path: dist
 
       - name: Publicar en Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Nmapz v1.0.${{ github.run_number }}
-          files: Nmapz.apk 
+          files: dist/Nmapz.apk 
